@@ -19,13 +19,20 @@ on:
 
 jobs:
   qa:
+    name: qa (${{ matrix.profile }})
     runs-on: ubuntu-24.04
     permissions:
       contents: read
       packages: read
+    strategy:
+      fail-fast: false
+      matrix:
+        profile: [default, partner]
     env:
       QA_IMAGE: ${{ inputs.image }}
       COMPOSE_FILE: ${{ inputs.lab-path }}/qa/compose.qa.yaml
+      COMPOSE_PROFILES: ${{ matrix.profile == 'partner' && 'partner' || '' }}
+      QA_PROFILE: ${{ matrix.profile == 'partner' && 'partner' || '' }}
     steps:
       - uses: actions/checkout@v4
 
@@ -49,11 +56,22 @@ jobs:
       - name: Run the QA suite
         env:
           QA_BASE_URL: http://localhost:8080
-        run: python -m pytest "${{ inputs.lab-path }}/qa" -q
+        run: |
+          python -m pytest "${{ inputs.lab-path }}/qa" -q \
+            --junitxml="qa-report-${{ matrix.profile }}.xml"
+          echo "QA (${{ matrix.profile }}) passed against \`$QA_IMAGE\`" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Logs if something failed
         if: failure()
         run: docker compose logs
+
+      - name: Upload the report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: qa-report-${{ matrix.profile }}
+          path: qa-report-${{ matrix.profile }}.xml
+          if-no-files-found: warn
 
       - name: Tear the stack down
         if: always()

@@ -20,6 +20,9 @@ on:
       digest:
         description: The sha256 digest of the image that was pushed
         value: ${{ jobs.build.outputs.digest }}
+      image-ref:
+        description: The full reference to the pushed image, name@sha256:digest
+        value: ${{ jobs.build.outputs.image-ref }}
 
 jobs:
   test:
@@ -51,8 +54,11 @@ jobs:
     permissions:
       contents: read
       packages: write
+    env:
+      IMAGE: ghcr.io/${{ github.repository_owner }}/${{ inputs.image-name }}
     outputs:
       digest: ${{ steps.build.outputs.digest }}
+      image-ref: ${{ steps.ref.outputs.image-ref }}
     steps:
       - uses: actions/checkout@v4
 
@@ -69,9 +75,18 @@ jobs:
         with:
           context: ${{ inputs.context }}
           push: true
-          tags: ghcr.io/${{ github.repository_owner }}/${{ inputs.image-name }}:sha-${{ github.sha }}
+          tags: ${{ env.IMAGE }}:sha-${{ github.sha }}
           cache-from: type=gha,scope=${{ inputs.image-name }}
           cache-to: type=gha,scope=${{ inputs.image-name }},mode=max
           labels: |
             org.opencontainers.image.revision=${{ github.sha }}
             org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+
+      - id: ref
+        name: The reference to what was pushed
+        env:
+          DIGEST: ${{ steps.build.outputs.digest }}
+        run: |
+          test -n "$DIGEST" || { echo "build-push-action returned no digest"; exit 1; }
+          echo "image-ref=$IMAGE@$DIGEST" >> "$GITHUB_OUTPUT"
+          echo "Pushed \`$IMAGE@$DIGEST\`" >> "$GITHUB_STEP_SUMMARY"
