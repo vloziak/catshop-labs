@@ -1,0 +1,36 @@
+name: pipeline-lab-03
+
+on:
+  push:
+    branches: [lab-03]
+    paths:
+      - "lab-03/**"
+      - ".github/workflows/pipeline-lab-03.yml"
+      - ".github/workflows/_build-and-test.yml"
+      - ".github/actions/python-deps/**"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  build-and-test:
+    uses: ./.github/workflows/_build-and-test.yml
+    with:
+      context: lab-03
+      image-name: catshop-lab-03
+      python-version: "3.12"
+
+  report:
+    needs: build-and-test
+    runs-on: ubuntu-24.04
+    permissions: {}
+    steps:
+      - name: Read the digest back from the reusable workflow
+        env:
+          DIGEST: ${{ needs.build-and-test.outputs.digest }}
+          IMAGE: ghcr.io/${{ github.repository_owner }}/catshop-lab-03
+        run: |
+          test -n "$DIGEST" || { echo "no digest came back"; exit 1; }
+          echo "$IMAGE@$DIGEST" | tee -a "$GITHUB_STEP_SUMMARY"
