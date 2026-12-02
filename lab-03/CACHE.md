@@ -6,9 +6,13 @@ The cold run started after I deleted every entry in Actions → Caches.
 | Run | URL | Whole run | `build-and-test / build` | build-push step |
 |---|---|---|---|---|
 | cold, caches deleted | https://github.com/vloziak/catshop-labs/actions/runs/46987802587 | 181 s | 114 s | 87 s |
-| warm | _TODO_ | _TODO_ | _TODO_ | _TODO_ |
+| warm | https://github.com/vloziak/catshop-labs/actions/runs/46988893862 | 94 s | 27 s | 7 s |
 
-**Saved:** _TODO_
+**Saved:** 87 s on the whole run (181 s → 94 s, 48% faster). Almost all of it is the layer
+cache: the build-push step went from 87 s to 7 s, because every layer, including the
+`pip install` in the builder stage, came back from the cache instead of being rebuilt.
+The pip cache saves only a second or two on the `test` job: the four packages are small and
+downloading them is already fast.
 
 ## What each cache does
 
