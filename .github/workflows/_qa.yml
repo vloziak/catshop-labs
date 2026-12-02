@@ -1,0 +1,60 @@
+name: _qa
+
+on:
+  workflow_call:
+    inputs:
+      image:
+        description: The image to test, as name@sha256:digest
+        type: string
+        required: true
+      lab-path:
+        description: Lab folder that holds qa/
+        type: string
+        required: false
+        default: lab-03
+      python-version:
+        type: string
+        required: false
+        default: "3.12"
+
+jobs:
+  qa:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      packages: read
+    env:
+      QA_IMAGE: ${{ inputs.image }}
+      COMPOSE_FILE: ${{ inputs.lab-path }}/qa/compose.qa.yaml
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: ./.github/actions/python-deps
+        with:
+          python-version: ${{ inputs.python-version }}
+          working-directory: ${{ inputs.lab-path }}
+
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Pull the image by digest
+        run: docker pull "$QA_IMAGE"
+
+      - name: Stand the stack up
+        run: docker compose up -d --wait
+
+      - name: Run the QA suite
+        env:
+          QA_BASE_URL: http://localhost:8080
+        run: python -m pytest "${{ inputs.lab-path }}/qa" -q
+
+      - name: Logs if something failed
+        if: failure()
+        run: docker compose logs
+
+      - name: Tear the stack down
+        if: always()
+        run: docker compose down -v
