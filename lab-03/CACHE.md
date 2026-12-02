@@ -16,8 +16,8 @@ downloading them is already fast.
 
 ## What each cache does
 
-- **Dependency cache** — `actions/cache` on `~/.cache/pip`, inside the composite action
-  `.github/actions/python-deps`. Key: `pip-<os>-py<version>-<hashFiles(requirements*.txt)>`,
+- **Dependency cache** — `actions/cache` on `~/.cache/pip`, in the `test` job of
+  `_build-and-test.yml`, right before the composite action installs the requirements. Key: `pip-<os>-py<version>-<hashFiles(requirements*.txt)>`,
   with `restore-keys: pip-<os>-py<version>-` as the prefix fallback.
 - **Layer cache** — `cache-from` / `cache-to` with `type=gha,mode=max` in `_build-and-test.yml`.
   `mode=max` also keeps the layers of the `builder` stage, where `pip install` runs.
