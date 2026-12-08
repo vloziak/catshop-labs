@@ -1,0 +1,70 @@
+name: lab 4 · destroy
+
+on:
+  workflow_dispatch:
+    inputs:
+      confirm:
+        description: 'Type "destroy" to remove the whole lab 4 stack'
+        required: true
+        type: string
+
+permissions:
+  contents: read
+  id-token: write
+
+concurrency:
+  group: lab-04-terraform
+  cancel-in-progress: false
+
+jobs:
+  destroy:
+    if: inputs.confirm == 'destroy'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: lab-04/terraform
+
+    env:
+      TF_IN_AUTOMATION: "1"
+      TF_INPUT: "0"
+      TF_CLI_ARGS_destroy: "-parallelism=4"
+      TF_CLOUD_ORGANIZATION: ${{ vars.TF_CLOUD_ORGANIZATION }}
+      TF_WORKSPACE: lab-04
+      TF_TOKEN_app_terraform_io: ${{ secrets.TF_API_TOKEN }}
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: "1.9.8"
+          terraform_wrapper: false
+
+      - name: get a one-hour certificate for the course server
+        uses: kse-ci-cd-basics-course/catshop-grader/catshop-cert@v1
+        with:
+          signer: https://grizik.tech
+
+      - name: terraform init
+        run: terraform init -no-color
+
+      - name: before destroy
+        working-directory: .
+        run: |
+          docker ps -a --format '{{.Names}}\t{{.Status}}'
+          docker network ls --filter name=catshop --format '{{.Name}}'
+          docker volume ls --filter name=catshop --format '{{.Name}}'
+
+      - name: terraform destroy
+        run: terraform destroy -no-color -auto-approve
+
+      - name: nothing left behind
+        working-directory: .
+        run: |
+          set -euo pipefail
+          c=$(docker ps -a --format '{{.Names}}' | grep -c catshop || true)
+          n=$(docker network ls --format '{{.Name}}' | grep -c catshop || true)
+          v=$(docker volume ls --format '{{.Name}}' | grep -c catshop || true)
+          echo "left after destroy: $c container(s), $n network(s), $v volume(s)"
+          [ "$c" = 0 ] && [ "$n" = 0 ] && [ "$v" = 0 ]
