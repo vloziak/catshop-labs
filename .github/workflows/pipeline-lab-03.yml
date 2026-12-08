@@ -1,0 +1,67 @@
+name: pipeline-lab-03
+
+on:
+  push:
+    branches: [lab-03, main]
+    paths:
+      - "lab-03/**"
+      - "!lab-03/published.txt"
+      - ".github/workflows/pipeline-lab-03.yml"
+      - ".github/workflows/_build-and-test.yml"
+      - ".github/workflows/_qa.yml"
+      - ".github/actions/python-deps/**"
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+permissions:
+  contents: read
+
+jobs:
+  build-and-test:
+    uses: ./.github/workflows/_build-and-test.yml
+    permissions:
+      contents: read
+      packages: write
+    with:
+      context: lab-03
+      image-name: catshop-lab-03
+      python-version: "3.12"
+
+  qa:
+    needs: build-and-test
+    uses: ./.github/workflows/_qa.yml
+    permissions:
+      contents: read
+      packages: read
+    with:
+      image: ${{ needs.build-and-test.outputs.image-ref }}
+      lab-path: lab-03
+
+  promote:
+    needs: [build-and-test, qa]
+    runs-on: ubuntu-24.04
+    permissions: {}
+    steps:
+      - name: Write the QA-approved digest to published.txt
+        env:
+          IMAGE_REF: ${{ needs.build-and-test.outputs.image-ref }}
+        run: |
+          case "$IMAGE_REF" in
+            *@sha256:*) ;;
+            *) echo "not a digest reference: '$IMAGE_REF'"; exit 1 ;;
+          esac
+          echo "$IMAGE_REF" > published.txt
+          {
+            echo "### Passed QA — copy this line into lab-03/published.txt"
+            echo '```'
+            cat published.txt
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: published
+          path: published.txt
