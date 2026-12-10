@@ -1,0 +1,1 @@
+ghcr.io/vloziak/catshop-lab-02@sha256:290a772c0422279a6df331544e00904faa6062f45242a1efe30a07b7f0d0bb00
