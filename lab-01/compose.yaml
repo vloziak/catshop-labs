@@ -2,7 +2,7 @@ services:
   app:
     build: .
     ports:
-      - "8080:8080"
+      - "127.0.0.1:8080:8080"
     environment:
       DATABASE_URL: postgresql://catshop:${POSTGRES_PASSWORD}@db:5432/catshop
       PARTNER_URL: http://partner:8080
@@ -12,7 +12,7 @@ services:
       partner:
         condition: service_started
     networks:
-      - frontend
+      - public
       - backend
 
   db:
@@ -40,7 +40,7 @@ services:
       - backend
 
 networks:
-  frontend:
+  public:
   backend:
     internal: true
 
