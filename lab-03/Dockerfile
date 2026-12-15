@@ -1,5 +1,5 @@
 # етап 1
-FROM python:3.12.7 AS builder
+FROM python:3.12.7-slim AS builder
 RUN python -m venv /opt/venv
 ENV PATH="/opt/venv/bin:$PATH"
 COPY requirements.txt .
