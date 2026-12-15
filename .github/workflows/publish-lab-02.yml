@@ -2,7 +2,11 @@ name: publish-lab-02
 
 on:
   push:
-    branches: [lab-02]
+    paths:
+      - "lab-02/**"
+      - "!lab-02/published.txt"
+      - ".github/workflows/publish-lab-02.yml"
+  pull_request:
     paths:
       - "lab-02/**"
       - "!lab-02/published.txt"
@@ -33,6 +37,7 @@ jobs:
 
   publish:
     needs: test
+    if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     permissions:
       contents: read
