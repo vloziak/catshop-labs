@@ -1,0 +1,31 @@
+server {
+    listen 80;
+    default_type text/plain;
+
+    resolver 127.0.0.11 valid=10s ipv6=off;
+
+    location = /health {
+        return 200 "ok\n";
+    }
+%{ for e in environments ~}
+
+    location /${e}/ {
+        set $upstream catshop-${e}-proxy;
+        rewrite ^/${e}/(.*)$ /$1 break;
+        proxy_pass http://$upstream:80;
+
+        proxy_set_header Host              $host;
+        proxy_set_header X-Real-IP         $remote_addr;
+        proxy_set_header X-Forwarded-For   $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_set_header X-Request-ID      $request_id;
+
+        proxy_connect_timeout 2s;
+        proxy_read_timeout    10s;
+    }
+%{ endfor ~}
+
+    location / {
+        return 404 "no such environment\n";
+    }
+}

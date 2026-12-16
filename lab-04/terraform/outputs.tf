@@ -9,7 +9,7 @@ output "backends" {
 }
 
 output "db_password" {
-  description = "Hidden in the log, not in the state."
+  description = "Hidden from terraform output and the plan log; the state still holds it in clear text."
   value       = random_password.db.result
   sensitive   = true
 }
