@@ -4,7 +4,7 @@ terraform {
   required_providers {
     docker = {
       source  = "kreuzwerker/docker"
-      version = "~> 3.0"
+      version = "3.9.0"
     }
     random = {
       source  = "hashicorp/random"
@@ -94,8 +94,6 @@ resource "docker_container" "web" {
       }
     EOT
   }
-
-  depends_on = [docker_container.db]
 }
 
 resource "docker_container" "lb" {
