@@ -1,0 +1,280 @@
+name: lab-05
+
+on:
+  push:
+    branches: [main]
+    paths: ["lab-05/**", ".github/workflows/lab-05.yml"]
+  pull_request:
+    paths: ["lab-05/**", ".github/workflows/lab-05.yml"]
+  workflow_dispatch:
+    inputs:
+      clear_space:
+        description: "remove every container in my space first (lab 4 is holding the port)"
+        type: boolean
+        default: false
+      digest:
+        description: "roll back: deploy this sha256:… instead of building (empty = build)"
+        type: string
+        default: ""
+
+permissions:
+  contents: read
+
+concurrency:
+  group: lab-05-space
+  cancel-in-progress: false
+
+env:
+  IMAGE: ghcr.io/${{ github.repository_owner }}/catshop-lab-05
+  BASE_URL: https://grizik.tech/${{ github.repository_owner }}
+  TF_IN_AUTOMATION: "1"
+  TF_INPUT: "0"
+
+jobs:
+  build:
+    if: ${{ !inputs.digest }}
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      packages: write
+    outputs:
+      digest: ${{ steps.build.outputs.digest }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: docker/setup-buildx-action@v3
+
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - id: build
+        uses: docker/build-push-action@v6
+        with:
+          context: lab-05/app
+          push: true
+          tags: ${{ env.IMAGE }}:sha-${{ github.sha }}
+          build-args: GIT_SHA=${{ github.sha }}
+          cache-from: type=registry,ref=${{ env.IMAGE }}:buildcache
+          cache-to: type=registry,ref=${{ env.IMAGE }}:buildcache,mode=max
+          labels: |
+            org.opencontainers.image.revision=${{ github.sha }}
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+
+  resolve:
+    needs: build
+    if: ${{ always() && (needs.build.result == 'success' || needs.build.result == 'skipped') }}
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      packages: read
+    outputs:
+      digest: ${{ steps.resolve.outputs.digest }}
+      image: ${{ steps.resolve.outputs.image }}
+    steps:
+      - uses: docker/setup-buildx-action@v3
+
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - id: resolve
+        env:
+          ROLLBACK: ${{ inputs.digest }}
+          BUILT: ${{ needs.build.outputs.digest }}
+        run: |
+          set -euo pipefail
+          if [ -n "$ROLLBACK" ]; then
+            ref="$IMAGE@$ROLLBACK"
+          else
+            ref="$IMAGE:sha-$GITHUB_SHA"
+          fi
+          digest=$(docker buildx imagetools inspect "$ref" --format '{{json .Manifest}}' | jq -r .digest)
+          test -n "$digest" && [ "$digest" != null ] || { echo "::error::no digest for $ref"; exit 1; }
+          if [ -z "$ROLLBACK" ] && [ "$digest" != "$BUILT" ]; then
+            echo "::error::the registry says $digest, the build said $BUILT"; exit 1
+          fi
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
+          echo "image=$IMAGE@$digest" >> "$GITHUB_OUTPUT"
+          echo "### Promoting \`$IMAGE@$digest\`" >> "$GITHUB_STEP_SUMMARY"
+
+  edge:
+    needs: resolve
+    if: ${{ !cancelled() && needs.resolve.result == 'success' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      id-token: write
+    defaults:
+      run:
+        working-directory: lab-05/edge
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: "1.9.8"
+          terraform_wrapper: false
+
+      - id: cert
+        uses: kse-ci-cd-basics-course/catshop-grader/catshop-cert@v1
+        with:
+          signer: https://grizik.tech
+
+      - id: state
+        uses: kse-ci-cd-basics-course/catshop-grader/catshop-state@v1
+        with:
+          login: ${{ steps.cert.outputs.login }}
+          state_name: lab-05-edge
+
+      - name: clear my space (lab 4 is holding the port)
+        if: ${{ inputs.clear_space }}
+        run: |
+          ids=$(docker ps -aq)
+          [ -z "$ids" ] || docker rm -f $ids
+
+      - run: |
+          terraform init -no-color -reconfigure \
+            -backend-config="address=${{ steps.state.outputs.address }}" \
+            -backend-config="lock_address=${{ steps.state.outputs.lock_address }}" \
+            -backend-config="unlock_address=${{ steps.state.outputs.lock_address }}"
+
+      - if: github.event_name == 'pull_request'
+        run: terraform plan -no-color
+
+      - if: github.event_name != 'pull_request'
+        run: terraform apply -no-color -auto-approve
+
+  integration:
+    needs: [resolve, edge]
+    if: ${{ !cancelled() && needs.edge.result == 'success' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    environment:
+      name: integration
+      url: ${{ env.BASE_URL }}/integration/
+    permissions:
+      contents: read
+      id-token: write
+      packages: read
+    env:
+      TF_VAR_image: ${{ needs.resolve.outputs.image }}
+      TF_VAR_db_password: ${{ secrets.DB_PASSWORD }}
+      TF_VAR_app_secret: ${{ secrets.APP_SECRET }}
+      TF_VAR_cat_greeting: ${{ vars.CAT_GREETING }}
+      TF_VAR_registry_user: ${{ github.actor }}
+      TF_VAR_registry_token: ${{ secrets.GITHUB_TOKEN }}
+    defaults:
+      run:
+        working-directory: lab-05/envs/integration
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: "1.9.8"
+          terraform_wrapper: false
+
+      - id: cert
+        uses: kse-ci-cd-basics-course/catshop-grader/catshop-cert@v1
+        with:
+          signer: https://grizik.tech
+
+      - id: state
+        uses: kse-ci-cd-basics-course/catshop-grader/catshop-state@v1
+        with:
+          login: ${{ steps.cert.outputs.login }}
+          state_name: lab-05-integration
+
+      - run: |
+          terraform init -no-color -reconfigure \
+            -backend-config="address=${{ steps.state.outputs.address }}" \
+            -backend-config="lock_address=${{ steps.state.outputs.lock_address }}" \
+            -backend-config="unlock_address=${{ steps.state.outputs.lock_address }}"
+
+      - if: github.event_name == 'pull_request'
+        run: terraform plan -no-color
+
+      - if: github.event_name != 'pull_request'
+        run: terraform apply -no-color -auto-approve
+
+      - name: integration answers, at the digest that was promoted
+        if: github.event_name != 'pull_request'
+        env:
+          URL: ${{ env.BASE_URL }}/integration
+          WANT: ${{ needs.resolve.outputs.digest }}
+        run: |
+          for i in $(seq 1 36); do
+            got=$(curl -fsS -m 5 "$URL/version" | jq -r .digest 2>/dev/null || true)
+            [ "$got" = "$WANT" ] && curl -fsS -m 5 "$URL/ready" >/dev/null && break
+            echo "waiting for $URL ($i): ${got:-no answer}"; sleep 5
+          done
+          [ "$got" = "$WANT" ] || { echo "::error::integration runs '${got:-nothing}', not $WANT"; exit 1; }
+          { echo "### integration"; echo '```'; curl -fsS "$URL/ready"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+
+  prod:
+    needs: [resolve, integration]
+    if: ${{ !cancelled() && github.event_name != 'pull_request' && needs.integration.result == 'success' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    environment:
+      name: prod
+      url: ${{ env.BASE_URL }}/prod/
+    permissions:
+      contents: read
+      id-token: write
+      packages: read
+    env:
+      TF_VAR_image: ${{ needs.resolve.outputs.image }}
+      TF_VAR_db_password: ${{ secrets.DB_PASSWORD }}
+      TF_VAR_app_secret: ${{ secrets.APP_SECRET }}
+      TF_VAR_cat_greeting: ${{ vars.CAT_GREETING }}
+      TF_VAR_registry_user: ${{ github.actor }}
+      TF_VAR_registry_token: ${{ secrets.GITHUB_TOKEN }}
+    defaults:
+      run:
+        working-directory: lab-05/envs/prod
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: "1.9.8"
+          terraform_wrapper: false
+
+      - id: cert
+        uses: kse-ci-cd-basics-course/catshop-grader/catshop-cert@v1
+        with:
+          signer: https://grizik.tech
+
+      - id: state
+        uses: kse-ci-cd-basics-course/catshop-grader/catshop-state@v1
+        with:
+          login: ${{ steps.cert.outputs.login }}
+          state_name: lab-05-prod
+
+      - run: |
+          terraform init -no-color -reconfigure \
+            -backend-config="address=${{ steps.state.outputs.address }}" \
+            -backend-config="lock_address=${{ steps.state.outputs.lock_address }}" \
+            -backend-config="unlock_address=${{ steps.state.outputs.lock_address }}"
+
+      - run: terraform apply -no-color -auto-approve
+
+      - name: prod answers, at the digest that was promoted
+        env:
+          URL: ${{ env.BASE_URL }}/prod
+          WANT: ${{ needs.resolve.outputs.digest }}
+        run: |
+          for i in $(seq 1 36); do
+            got=$(curl -fsS -m 5 "$URL/version" | jq -r .digest 2>/dev/null || true)
+            [ "$got" = "$WANT" ] && curl -fsS -m 5 "$URL/ready" >/dev/null && break
+            echo "waiting for $URL ($i): ${got:-no answer}"; sleep 5
+          done
+          [ "$got" = "$WANT" ] || { echo "::error::prod runs '${got:-nothing}', not $WANT"; exit 1; }
+          { echo "### prod"; echo '```'; curl -fsS "$URL/ready"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
