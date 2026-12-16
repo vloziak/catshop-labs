@@ -3,13 +3,13 @@ name: lab-05
 on:
   push:
     branches: [main]
-    paths: ["lab-05/**", ".github/workflows/lab-05.yml"]
+    paths: ["lab-05/**", "!lab-05/PROMOTION.md", ".github/workflows/lab-05.yml"]
   pull_request:
     paths: ["lab-05/**", ".github/workflows/lab-05.yml"]
   workflow_dispatch:
     inputs:
       clear_space:
-        description: "remove every container in my space first (lab 4 is holding the port)"
+        description: "remove every container and volume in my space first (fresh databases)"
         type: boolean
         default: false
       digest:
@@ -132,11 +132,13 @@ jobs:
           login: ${{ steps.cert.outputs.login }}
           state_name: lab-05-edge
 
-      - name: clear my space (lab 4 is holding the port)
+      - name: clear my space
         if: ${{ inputs.clear_space }}
         run: |
           ids=$(docker ps -aq)
           [ -z "$ids" ] || docker rm -f $ids
+          vols=$(docker volume ls -q)
+          [ -z "$vols" ] || docker volume rm $vols
 
       - run: |
           terraform init -no-color -reconfigure \
