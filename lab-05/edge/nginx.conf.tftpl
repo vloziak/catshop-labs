@@ -1,3 +1,8 @@
+map $http_x_request_id $req_id {
+    ""      $request_id;
+    default $http_x_request_id;
+}
+
 server {
     listen 80;
     default_type text/plain;
@@ -9,6 +14,22 @@ server {
     }
 %{ for e in environments ~}
 
+    location /${e}/metrics {
+        if ($http_x_forwarded_for) {
+            return 403 "metrics are for the scraper on loopback\n";
+        }
+
+        set $upstream catshop-${e}-proxy;
+        rewrite ^/${e}/(.*)$ /$1 break;
+        proxy_pass http://$upstream:80;
+
+        proxy_set_header Host         $host;
+        proxy_set_header X-Request-ID $req_id;
+
+        proxy_connect_timeout 2s;
+        proxy_read_timeout    5s;
+    }
+
     location /${e}/ {
         set $upstream catshop-${e}-proxy;
         rewrite ^/${e}/(.*)$ /$1 break;
@@ -18,7 +39,7 @@ server {
         proxy_set_header X-Real-IP         $remote_addr;
         proxy_set_header X-Forwarded-For   $proxy_add_x_forwarded_for;
         proxy_set_header X-Forwarded-Proto $scheme;
-        proxy_set_header X-Request-ID      $request_id;
+        proxy_set_header X-Request-ID      $req_id;
 
         proxy_connect_timeout 2s;
         proxy_read_timeout    10s;
