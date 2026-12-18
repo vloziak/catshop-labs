@@ -20,12 +20,26 @@ Do not change this file in lab 5. Lab 6 changes it, and that is lab 6.
 """
 import hashlib
 import json
+import logging
 import os
 import socket
+import sys
 import time
+import uuid
 from pathlib import Path
 
-from flask import Flask, jsonify, request
+import flask.cli
+from flask import Flask, Response, g, has_request_context, jsonify, request
+from prometheus_client import (
+    CONTENT_TYPE_LATEST,
+    CollectorRegistry,
+    Counter,
+    Histogram,
+    ProcessCollector,
+    disable_created_metrics,
+    generate_latest,
+)
+from werkzeug.exceptions import HTTPException
 
 app = Flask(__name__)
 
@@ -56,9 +70,58 @@ GIT_SHA = os.environ.get("GIT_SHA", "unknown")
 # digest is of the image, so it exists only after the build finished.
 IMAGE_DIGEST = os.environ.get("IMAGE_DIGEST", "unknown")
 
+INSTANCE_ID = os.environ.get("INSTANCE_ID", socket.gethostname())
+
 DB_RETRIES = int(os.environ.get("DB_RETRIES", "30"))
 COUNTER_FILE = Path(os.environ.get("COUNTER_FILE", "/tmp/visits.txt"))
 
+class JsonLines(logging.Formatter):
+    def format(self, record):
+        line = {
+            "ts": time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(record.created))
+            + f".{int(record.msecs):03d}Z",
+            "level": record.levelname.lower(),
+            "msg": record.getMessage(),
+            "request_id": g.get("request_id") if has_request_context() else None,
+            "env": APP_ENV,
+            "instance": INSTANCE_ID,
+            "logger": record.name,
+        }
+        line.update(getattr(record, "fields", {}))
+        if record.exc_info:
+            line["exception"] = self.formatException(record.exc_info)
+        return json.dumps(line, default=str)
+
+
+_handler = logging.StreamHandler(sys.stdout)
+_handler.setFormatter(JsonLines())
+logging.basicConfig(level=LOG_LEVEL.upper(), handlers=[_handler], force=True)
+logging.getLogger("werkzeug").setLevel(logging.ERROR)
+flask.cli.show_server_banner = lambda *args, **kwargs: None
+log = logging.getLogger("catshop")
+
+disable_created_metrics()
+REGISTRY = CollectorRegistry()
+ProcessCollector(registry=REGISTRY)
+REQUESTS = Counter(
+    "app_requests",
+    "Requests answered, by route and response status.",
+    ["route", "status"],
+    registry=REGISTRY,
+)
+ERRORS = Counter(
+    "app_errors",
+    "Requests answered with a 5xx, by route.",
+    ["route"],
+    registry=REGISTRY,
+)
+LATENCY = Histogram(
+    "app_request_seconds",
+    "Time from the request reaching Flask to the response leaving it.",
+    ["route"],
+    buckets=(0.001, 0.0025, 0.005, 0.01, 0.05, 0.25, 3.0),
+    registry=REGISTRY,
+)
 CATALOGUE = [
     {"sku": "cat-001", "name": "Marsik", "price": 42.0},
     {"sku": "cat-002", "name": "Sirko", "price": 37.5},
@@ -118,12 +181,15 @@ def init_db():
                     "CREATE TABLE IF NOT EXISTS visits ("
                     "  id serial PRIMARY KEY, at timestamptz DEFAULT now())"
                 )
-            print(f"db ready after {attempt} attempt(s)", flush=True)
+            log.info("db ready", extra={"fields": {"attempts": attempt}})
             return True
         except Exception as exc:  # noqa: BLE001 — any driver error means "not yet"
-            print(f"db not ready ({attempt}/{DB_RETRIES}): {exc}", flush=True)
+            log.warning(
+                "db not ready",
+                extra={"fields": {"attempt": attempt, "of": DB_RETRIES, "error": str(exc)[:200]}},
+            )
             time.sleep(1)
-    print("giving up on the database — /visits will answer 503", flush=True)
+    log.error("giving up on the database, /visits will answer 503")
     return False
 
 
@@ -142,6 +208,65 @@ def bump_file():
 
 
 # ── routes ───────────────────────────────────────────────────────────────────
+def route_label():
+    return request.url_rule.rule if request.url_rule else "unmatched"
+
+
+@app.before_request
+def start_request():
+    g.started = time.perf_counter()
+    g.request_id = (request.headers.get("X-Request-ID") or "").strip()[:128] or uuid.uuid4().hex
+
+
+@app.after_request
+def finish_request(response):
+    route = route_label()
+    response.headers["X-Request-ID"] = g.request_id
+    if route == "/metrics":
+        return response
+    elapsed = time.perf_counter() - g.started
+    status = response.status_code
+    REQUESTS.labels(route, str(status)).inc()
+    LATENCY.labels(route).observe(elapsed)
+    if status >= 500:
+        ERRORS.labels(route).inc()
+    level = logging.ERROR if status >= 500 else logging.INFO
+    log.log(
+        level,
+        f"{request.method} {route} {status}",
+        extra={
+            "fields": {
+                "method": request.method,
+                "route": route,
+                "path": request.path,
+                "status": status,
+                "duration_ms": round(elapsed * 1000, 2),
+                "forwarded_for": request.headers.get("X-Forwarded-For"),
+            }
+        },
+    )
+    return response
+
+
+@app.errorhandler(Exception)
+def unhandled(exc):
+    if isinstance(exc, HTTPException):
+        return exc
+    log.exception("unhandled error", extra={"fields": {"route": route_label()}})
+    return jsonify(error="internal error", request_id=g.request_id), 500
+
+
+@app.get("/metrics")
+def metrics():
+    return Response(generate_latest(REGISTRY), mimetype=CONTENT_TYPE_LATEST)
+
+
+@app.get("/boom")
+def boom():
+    log.warning("about to fail on purpose")
+    raise RuntimeError("a 500 on purpose, to see the error counter move")
+
+
 @app.get("/health")
 def health():
     """Liveness. Says nothing about the database, on purpose."""
@@ -197,8 +322,10 @@ def visits():
     """This environment's own state, in this environment's own database."""
     try:
         n = bump_db() if DATABASE_URL else bump_file()
+        log.info("visit recorded", extra={"fields": {"visits": n}})
         return jsonify(visits=n, store="postgres" if DATABASE_URL else "file", env=APP_ENV)
     except Exception as exc:  # noqa: BLE001
+        log.error("visit not recorded", extra={"fields": {"error": str(exc)[:200]}})
         return jsonify(error=str(exc)[:200], store="postgres" if DATABASE_URL else "file"), 503
 
 
@@ -207,6 +334,7 @@ def cats():
     """The shop. Paged by a number the environment chose."""
     page = max(1, int(request.args.get("page", "1")))
     start = (page - 1) * CATS_PER_PAGE
+    log.debug("catalogue page", extra={"fields": {"page": page, "per_page": CATS_PER_PAGE}})
     return jsonify(
         greeting=CAT_GREETING,
         env=APP_ENV,
@@ -217,14 +345,26 @@ def cats():
     )
 
 
+for _rule in app.url_map.iter_rules():
+    if _rule.rule != "/metrics" and not _rule.rule.startswith("/static"):
+        ERRORS.labels(_rule.rule)
+ERRORS.labels("unmatched")
+
+
 if __name__ == "__main__":
     if DATABASE_URL:
         init_db()
     port = int(os.environ.get("PORT", "8080"))
-    print(
-        f"catshop up on {port} env={APP_ENV} config={config_hash()} "
-        f"store={'postgres' if DATABASE_URL else COUNTER_FILE}",
-        flush=True,
+    log.info(
+        "catshop up",
+        extra={
+            "fields": {
+                "port": port,
+                "config": config_hash(),
+                "store": "postgres" if DATABASE_URL else str(COUNTER_FILE),
+                "digest": IMAGE_DIGEST,
+            }
+        },
     )
     # Threaded, single process. One process is why a counter in memory is a
     # counter, which matters the moment lab 6 adds one.
