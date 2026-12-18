@@ -8,10 +8,11 @@ resource "docker_image" "nginx" {
 }
 
 resource "docker_container" "edge" {
-  name    = "catshop-edge"
-  image   = docker_image.nginx.image_id
-  restart = "unless-stopped"
-  memory  = 32
+  name        = "catshop-edge"
+  image       = docker_image.nginx.image_id
+  restart     = "unless-stopped"
+  memory      = 32
+  memory_swap = 64
 
   networks_advanced {
     name = docker_network.edge.name

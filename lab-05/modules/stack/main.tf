@@ -28,10 +28,11 @@ resource "docker_image" "app" {
 }
 
 resource "docker_container" "db" {
-  name    = "${local.prefix}-db"
-  image   = docker_image.postgres.image_id
-  restart = "unless-stopped"
-  memory  = 128
+  name        = "${local.prefix}-db"
+  image       = docker_image.postgres.image_id
+  restart     = "unless-stopped"
+  memory      = 128
+  memory_swap = 256
 
   networks_advanced {
     name    = docker_network.env.name
@@ -60,10 +61,11 @@ resource "docker_container" "db" {
 resource "docker_container" "app" {
   count = var.replicas
 
-  name    = "${local.prefix}-app-${count.index}"
-  image   = docker_image.app.image_id
-  restart = "unless-stopped"
-  memory  = 96
+  name        = "${local.prefix}-app-${count.index}"
+  image       = docker_image.app.image_id
+  restart     = "unless-stopped"
+  memory      = 96
+  memory_swap = 192
 
   networks_advanced {
     name = docker_network.env.name
@@ -83,10 +85,11 @@ resource "docker_container" "app" {
 }
 
 resource "docker_container" "proxy" {
-  name    = "${local.prefix}-proxy"
-  image   = docker_image.nginx.image_id
-  restart = "unless-stopped"
-  memory  = 32
+  name        = "${local.prefix}-proxy"
+  image       = docker_image.nginx.image_id
+  restart     = "unless-stopped"
+  memory      = 32
+  memory_swap = 64
 
   networks_advanced {
     name = docker_network.env.name
